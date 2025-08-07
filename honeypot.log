@@ -1,0 +1,14 @@
+2025-04-09 15:07:00,640 - SSH Honeypot started on 0.0.0.0:2222
+2025-04-18 15:11:38,776 - SSH Honeypot started on 0.0.0.0:2222
+2025-04-18 15:14:35,734 - Connection from 172.19.141.255:52794
+2025-04-18 15:14:36,463 - [GEOLOCATION] 172.19.141.255 - Unknown, Unknown, Unknown | ISP: Unknown
+2025-04-18 15:14:36,465 - Attacker Geolocation: Unknown, Unknown, Unknown | ISP: Unknown
+2025-04-18 15:14:36,468 - Connected (version 2.0, client OpenSSH_for_Windows_9.5)
+2025-04-18 15:14:40,015 - Auth rejected (none).
+2025-04-18 15:14:50,412 - Login attempt with username: admin and password: admin123
+2025-04-18 15:14:50,412 - Auth granted (password).
+2025-04-18 15:15:54,353 - [COMMAND] 172.19.141.255 ran: ls
+2025-04-18 15:15:58,851 - [COMMAND] 172.19.141.255 ran: cd Documents
+2025-04-18 15:16:00,110 - [COMMAND] 172.19.141.255 ran: ls
+2025-04-18 15:16:03,185 - [COMMAND] 172.19.141.255 ran: uptime
+2025-04-18 15:16:08,233 - [COMMAND] 172.19.141.255 ran: whoami
