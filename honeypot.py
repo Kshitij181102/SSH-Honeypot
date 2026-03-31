@@ -10,17 +10,105 @@ import signal
 
 import requests
 
+# --- LOAD ENVIRONMENT VARIABLES ---
+from pathlib import Path
+
+def load_env():
+    """Load environment variables from .env file"""
+    env_path = Path('.env')
+    if env_path.exists():
+        with open(env_path) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#') and '=' in line:
+                    key, value = line.split('=', 1)
+                    os.environ[key.strip()] = value.strip()
+
+# Load environment variables
+load_env()
+
 # --- CONFIGURATION ---
-HOST = '0.0.0.0'
-PORT = 2222
-LOGFILE = 'honeypot.log'
-HOST_KEY_FILE = 'server_rsa.key'
+HOST = os.getenv('HOST', '0.0.0.0')
+PORT = int(os.getenv('PORT', '2222'))
+LOGFILE = os.getenv('LOGFILE', 'honeypot.log')
+HOST_KEY_FILE = os.getenv('HOST_KEY_FILE', 'server_rsa.key')
+
+# VirusTotal API Configuration
+# Get your free API key from: https://www.virustotal.com/gui/join-us
+VIRUSTOTAL_API_KEY = os.getenv('VIRUSTOTAL_API_KEY', 'YOUR_VT_API_KEY_HERE')
+VIRUSTOTAL_ENABLED = os.getenv('VIRUSTOTAL_ENABLED', 'True').lower() in ('true', '1', 'yes')
 
 # --- VALID USERS (SUPPORT MULTIPLE USERS NOW!) ---
-VALID_USERS = {
-    'admin': '123456',     # Add more users here if needed
-    'root': 'toor'
-}
+
+def get_virustotal_info(ip):
+    """Check IP reputation against VirusTotal database"""
+    if not VIRUSTOTAL_ENABLED or VIRUSTOTAL_API_KEY == "YOUR_VT_API_KEY_HERE":
+        return "VirusTotal lookup disabled (no API key)"
+    
+    try:
+        headers = {
+            "x-apikey": VIRUSTOTAL_API_KEY
+        }
+        
+        # VirusTotal IP lookup endpoint
+        url = f"https://www.virustotal.com/api/v3/ip_addresses/{ip}"
+        response = requests.get(url, headers=headers, timeout=10)
+        
+        if response.status_code == 200:
+            data = response.json()
+            attributes = data.get("data", {}).get("attributes", {})
+            
+            # Extract key information
+            country = attributes.get("country", "Unknown")
+            asn = attributes.get("asn", "Unknown")
+            as_owner = attributes.get("as_owner", "Unknown")
+            
+            # Get malicious/suspicious stats
+            stats = attributes.get("last_analysis_stats", {})
+            malicious = stats.get("malicious", 0)
+            suspicious = stats.get("suspicious", 0)
+            harmless = stats.get("harmless", 0)
+            undetected = stats.get("undetected", 0)
+            
+            # Determine threat level
+            total_detections = malicious + suspicious
+            if malicious > 0:
+                threat_level = "[HIGH THREAT]"
+            elif suspicious > 0:
+                threat_level = "[SUSPICIOUS]"
+            elif harmless > 0:
+                threat_level = "[CLEAN]"
+            else:
+                threat_level = "[UNKNOWN]"
+            
+            vt_info = f"{threat_level} | Malicious: {malicious}, Suspicious: {suspicious} | ASN: {asn} ({as_owner}) | Country: {country}"
+            
+            # Log VirusTotal results
+            log_message = f"[VIRUSTOTAL] {ip} - {vt_info}"
+            logging.info(log_message)
+            print(log_message)
+            
+            # Log detailed stats if it's a threat
+            if total_detections > 0:
+                threat_msg = f"[THREAT_DETECTED] {ip} flagged by {total_detections} security vendors on VirusTotal"
+                logging.warning(threat_msg)
+                print(f"\033[91m{threat_msg}\033[0m")  # Red text for threats
+            
+            return vt_info
+            
+        elif response.status_code == 404:
+            return "IP not found in VirusTotal database"
+        elif response.status_code == 429:
+            return "VirusTotal rate limit exceeded"
+        else:
+            return f"VirusTotal API error: {response.status_code}"
+            
+    except Exception as e:
+        error_message = f"[ERROR] VirusTotal lookup failed for {ip}: {str(e)}"
+        logging.error(error_message)
+        print(error_message)
+        return "VirusTotal lookup failed"
+
 def get_geolocation(ip):
     try:
         response = requests.get(f"http://ipinfo.io/{ip}/json", timeout=5)
@@ -44,6 +132,29 @@ def get_geolocation(ip):
         print(error_message)
 
     return "Geolocation unavailable"
+
+def sanitize_unicode(text):
+    """Remove or replace Unicode characters that cause encoding issues"""
+    if text is None:
+        return "None"
+    # Replace common Unicode characters with ASCII equivalents
+    replacements = {
+        '🔴': '[HIGH]',
+        '🟡': '[MEDIUM]', 
+        '🟢': '[LOW]',
+        '⚪': '[UNKNOWN]',
+        '🎯': '[TARGET]',
+        '🚨': '[ALERT]'
+    }
+    
+    result = str(text)
+    for unicode_char, replacement in replacements.items():
+        result = result.replace(unicode_char, replacement)
+    
+    # Remove any remaining non-ASCII characters
+    result = result.encode('ascii', errors='ignore').decode('ascii')
+    return result
+
 # --- SETUP LOGGING ---
 logging.basicConfig(
     filename=LOGFILE,
@@ -122,9 +233,15 @@ def handle_connection(client, addr):
         print(f"[+] Connection from {client_ip}:{addr[1]}")
         logging.info(f"Connection from {client_ip}:{addr[1]}")
         
+        # Get geolocation information
         geo_info = get_geolocation(client_ip)
-        print(f"[!] Attacker Info: {geo_info}")
+        print(f"[!] Attacker Location: {geo_info}")
         logging.info(f"Attacker Geolocation: {geo_info}")
+        
+        # Get VirusTotal threat intelligence
+        vt_info = get_virustotal_info(client_ip)
+        print(f"[!] Threat Intelligence: {vt_info}")
+        logging.info(f"VirusTotal Analysis: {vt_info}")
 
 
         transport = paramiko.Transport(client)
@@ -196,15 +313,44 @@ def handle_connection(client, addr):
             '/home/Work': ['meeting_notes.docx', 'presentation.pptx']
         }
 
+        # Fake file contents for cat command
+        fake_contents = {
+            'mail.txt': 'From: boss@company.com\nSubject: Urgent - Server Access\nPlease update the server passwords ASAP.\n\nJohn,\nWe need to change all admin passwords by end of week.\nCurrent temp password is: temp123\n\nRegards,\nIT Security Team',
+            'resume.docx': 'John Doe\nSenior System Administrator\nExperience: 10 years\nSkills: Linux, Windows, Network Security\nEmail: john.doe@company.com\nPhone: (555) 123-4567',
+            'todo.txt': '1. Update firewall rules\n2. Backup database to /backup/db_backup.sql\n3. Change admin passwords\n4. Review security logs\n5. Install security patches\n6. Update SSH keys',
+            'ideas.md': '# Project Ideas\n\n## Security Improvements\n- Implement 2FA\n- Update password policy\n- Regular security audits\n\n## Infrastructure\n- Migrate to cloud\n- Setup monitoring\n- Automate backups',
+            'main.py': '#!/usr/bin/env python3\nimport os\nimport sys\n\n# Database connection\nDB_PASSWORD = "secret123"\nAPI_KEY = "sk-1234567890abcdef"\n\ndef main():\n    print("Application started")\n    # Connect to database\n    connect_db()\n\nif __name__ == "__main__":\n    main()',
+            'requirements.txt': 'flask==2.0.1\nrequests==2.25.1\npsycopg2==2.8.6\npandas==1.3.0\nnumpy==1.21.0',
+            'index.html': '<!DOCTYPE html>\n<html>\n<head>\n    <title>Admin Panel</title>\n</head>\n<body>\n    <h1>Server Administration</h1>\n    <p>Welcome to the admin panel</p>\n    <!-- TODO: Add authentication -->\n</body>\n</html>',
+            'style.css': 'body {\n    font-family: Arial, sans-serif;\n    background-color: #f0f0f0;\n}\n\n.admin-panel {\n    background: white;\n    padding: 20px;\n    border-radius: 5px;\n}',
+            'app.js': 'const API_ENDPOINT = "https://api.company.com";\nconst SECRET_TOKEN = "abc123def456";\n\nfunction login(username, password) {\n    // Authentication logic\n    console.log("Login attempt:", username);\n}',
+            'meeting_notes.docx': 'Meeting Notes - IT Security Review\nDate: 2024-01-15\n\nAttendees: John, Sarah, Mike\n\nAction Items:\n1. Review server access logs\n2. Update firewall rules\n3. Implement new backup strategy\n4. Schedule penetration testing\n\nNext meeting: 2024-01-22',
+            'presentation.pptx': 'IT Infrastructure Overview\n\nSlide 1: Current Systems\n- Web servers: 5 instances\n- Database servers: 2 instances\n- Backup systems: Daily automated\n\nSlide 2: Security Measures\n- Firewall: pfSense\n- Monitoring: Nagios\n- Backup: rsync + encryption',
+            'college.pdf': 'Computer Science Degree\nUniversity of Technology\nGraduated: 2015\nGPA: 3.8/4.0\n\nRelevant Coursework:\n- Network Security\n- Database Systems\n- Software Engineering\n- Cryptography',
+            'budget.xlsx': 'IT Budget 2024\n\nHardware: $50,000\nSoftware Licenses: $25,000\nCloud Services: $30,000\nSecurity Tools: $15,000\nTraining: $10,000\n\nTotal: $130,000',
+            'setup.exe': '[Binary file - Windows installer]\nSize: 45.2 MB\nVersion: 2.1.4\nDescription: System administration tools',
+            'sample.zip': '[Archive file]\nContains:\n- config.ini\n- backup_script.sh\n- user_list.txt\nSize: 2.3 MB',
+            'ebook.pdf': 'Advanced Linux Administration\nAuthor: Tech Publications\nPages: 450\n\nTable of Contents:\n1. System Configuration\n2. Network Management\n3. Security Hardening\n4. Performance Tuning'
+        }
+
+        # Session logging
+        session_log = f"session_{client_ip}_{int(time.time())}.log"
+        with open(session_log, 'w') as f:
+            f.write(f"Session started: {datetime.now()}\n")
+            f.write(f"Client: {client_ip}\n")
+            f.write(f"Geolocation: {sanitize_unicode(geo_info)}\n")
+            f.write(f"VirusTotal: {sanitize_unicode(vt_info)}\n\n")
+
         command_history = []
 
         while True:
             command_buffer = []
             cursor_pos = 0
-            chan.send("")  # Wake up the client
+            # Don't send empty string, it might cause issues
+            # chan.send("")  # Wake up the client
 
             while True:
-                data = chan.recv(3)
+                data = chan.recv(1)  # Receive 1 byte at a time instead of 3
                 if not data:
                     raise Exception("Client disconnected")
 
@@ -284,7 +430,7 @@ def handle_connection(client, addr):
                 response = "15:22:46 up 5 days,  4:32,  1 user,  load average: 0.00, 0.01, 0.05"
 
             elif command == 'help':
-                response = "Available commands: ls, pwd, whoami, uname -a, uptime, cd, mkdir, rm, rmdir, logout, exit"
+                response = "Available commands: ls, pwd, whoami, uname -a, uptime, cd, mkdir, rm, rmdir, cat, ifconfig, netstat, ps, su, wget, curl, id, history, env, sudo, crontab, logout, exit"
 
             elif command.startswith('cd '):
                 target_dir = command.split(' ', 1)[1].strip()
@@ -338,8 +484,146 @@ def handle_connection(client, addr):
                 else:
                     response = f"rm: cannot remove '{target_file}': No such file"
 
+            # --- New Enhanced Commands ---
+            elif command.startswith('cat '):
+                filename = command.split(' ', 1)[1].strip()
+                if filename in files.get(current_directory, []):
+                    response = fake_contents.get(filename, f"Binary file {filename} (content not shown)")
+                else:
+                    response = f"cat: {filename}: No such file or directory"
+
+            elif command == 'ifconfig' or command == 'ip addr':
+                response = """eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
+        inet 192.168.1.100  netmask 255.255.255.0  broadcast 192.168.1.255
+        inet6 fe80::a00:27ff:fe4e:66a1  prefixlen 64  scopeid 0x20<link>
+        ether 08:00:27:4e:66:a1  txqueuelen 1000  (Ethernet)
+        RX packets 1234567  bytes 987654321 (941.2 MiB)
+        TX packets 654321   bytes 123456789 (117.7 MiB)"""
+
+            elif command == 'netstat -an':
+                response = """Active Internet connections (servers and established)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State
+tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN
+tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN
+tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN
+tcp        0      0 192.168.1.100:22        192.168.1.50:54321      ESTABLISHED
+tcp        0      0 192.168.1.100:80        10.0.0.15:45678         TIME_WAIT"""
+
+            elif command == 'ps aux' or command == 'ps -ef':
+                response = """USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND
+root         1  0.0  0.1  19356  1544 ?        Ss   Jan01   0:01 /sbin/init
+root       123  0.0  0.2  12345  2048 ?        S    Jan01   0:00 /usr/sbin/sshd
+www-data   456  0.1  1.5  45678  8192 ?        S    Jan01   0:05 /usr/sbin/apache2
+mysql      789  0.2  3.2  98765 16384 ?        Sl   Jan01   0:15 /usr/sbin/mysqld
+root      1001  0.0  0.1   5432  1024 pts/0    Ss   12:34   0:00 -bash
+root      1234  0.0  0.1   7890  1536 pts/0    R+   12:45   0:00 ps aux"""
+
+            elif command.startswith('su '):
+                target_user = command.split(' ', 1)[1].strip() if len(command.split(' ')) > 1 else 'root'
+                chan.send(f"Password: ")
+                
+                # Capture password attempt (without echo)
+                password_buffer = []
+                while True:
+                    data = chan.recv(1)
+                    if not data:
+                        break
+                    char = data.decode('utf-8', errors='ignore')
+                    if char in ['\r', '\n']:
+                        break
+                    password_buffer.append(char)
+                
+                attempted_password = ''.join(password_buffer)
+                log_msg = f"[SU_ATTEMPT] {client_ip} tried 'su {target_user}' with password: {attempted_password}"
+                print(log_msg)
+                logging.info(log_msg)
+                chan.send(f"\r\nsu: Authentication failure\r\n")
+                chan.send(prompt)
+                continue
+
+            elif command.startswith('wget ') or command.startswith('curl '):
+                url = command.split(' ', 1)[1].strip()
+                log_msg = f"[DOWNLOAD_ATTEMPT] {client_ip} tried to download: {url}"
+                print(log_msg)
+                logging.info(log_msg)
+                if command.startswith('wget'):
+                    response = f"--{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}--  {url}\nResolving hostname... failed: Name or service not known."
+                else:
+                    response = f"curl: (6) Could not resolve host: {url.split('/')[2] if '/' in url else url}"
+
+            elif command == 'id':
+                response = f"uid=1000({username}) gid=1000({username}) groups=1000({username}),4(adm),24(cdrom),27(sudo),30(dip)"
+
+            elif command == 'history':
+                if command_history:
+                    response = "\n".join([f"  {i+1}  {cmd}" for i, cmd in enumerate(command_history[-20:])])
+                else:
+                    response = ""
+
+            elif command == 'env':
+                response = f"""PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games
+HOME=/home/{username}
+USER={username}
+SHELL=/bin/bash
+TERM=xterm-256color
+LANG=en_US.UTF-8
+PWD={current_directory}
+LOGNAME={username}"""
+
+            elif command == 'sudo -l':
+                response = f"""Matching Defaults entries for {username} on honeypot:
+    env_reset, mail_badpass, secure_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+User {username} may run the following commands on honeypot:
+    (ALL : ALL) NOPASSWD: /bin/cat /etc/shadow
+    (ALL) /usr/bin/systemctl restart apache2
+    (ALL) /bin/mount, /bin/umount"""
+
+            elif command == 'crontab -l':
+                response = """# Edit this file to introduce tasks to be run by cron.
+# m h  dom mon dow   command
+0 2 * * * /home/admin/backup.sh > /dev/null 2>&1
+*/5 * * * * /usr/bin/python3 /home/admin/monitor.py
+30 1 * * 0 /usr/bin/find /tmp -type f -atime +7 -delete
+0 0 1 * * /home/admin/monthly_report.sh"""
+
+            elif command == 'df -h':
+                response = """Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        20G  8.5G   11G  45% /
+tmpfs           2.0G     0  2.0G   0% /dev/shm
+/dev/sda2       100G   45G   50G  48% /home
+/dev/sda3        50G   12G   35G  26% /var"""
+
+            elif command == 'free -h':
+                response = """              total        used        free      shared  buff/cache   available
+Mem:           4.0G        1.2G        1.5G         64M        1.3G        2.5G
+Swap:          2.0G          0B        2.0G"""
+
+            elif command == 'lscpu':
+                response = """Architecture:        x86_64
+CPU op-mode(s):      32-bit, 64-bit
+Byte Order:          Little Endian
+CPU(s):              4
+On-line CPU(s) list: 0-3
+Thread(s) per core:  2
+Core(s) per socket:  2
+Socket(s):           1
+Vendor ID:           GenuineIntel
+CPU family:          6
+Model:               142
+Model name:          Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"""
+
             else:
                 response = f"bash: {command}: command not found"
+
+            # Log command to session file
+            try:
+                with open(session_log, 'a') as f:
+                    f.write(f"{datetime.now().strftime('%H:%M:%S')} > {sanitize_unicode(command)}\n")
+                    if response:
+                        f.write(f"    Output: {sanitize_unicode(response[:100])}{'...' if len(response) > 100 else ''}\n")
+            except:
+                pass
 
             chan.send(response + "\r\n")
             chan.send(prompt)

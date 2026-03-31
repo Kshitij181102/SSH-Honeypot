@@ -1,0 +1,5 @@
+paramiko>=2.7.0
+requests>=2.25.0
+
+# Optional: For easier .env file handling (not required, built-in loader included)
+# python-dotenv>=0.19.0

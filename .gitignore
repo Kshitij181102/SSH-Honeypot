@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+tempCodeRunnerFile.py
+
+# Honeypot logs and session files
+honeypot.log
+honeypot_log.txt
+session_*.log
+
+# SSH keys
+server_rsa.key
+server.key
+server.key.pub
+*.pem
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+venv/
+env/
+ENV/
